@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>canary</title>
+<!-- seeded defects: no viewport meta, 900px-wide row (overflow on phone), dead button, console error,
+     broken in-scope link, tiny tap target, 2 MB payload (budget 1 MB), page error -->
+<style>body{font:16px sans-serif;background:#fff;color:#111;margin:20px}.wide{width:900px;background:#fd0;padding:8px}
+.tiny{width:14px;height:14px;padding:0;font-size:8px}</style></head>
+<body><h1>Canary page</h1><p>Seeded defects for the tester army.</p>
+<div class="wide">This row is 900px wide.</div>
+<button id="dead">Open chat</button>
+<button id="live" onclick="this.textContent='opened'">Open live</button>
+<button class="tiny" onclick="this.textContent='x'">x</button>
+<p><a href="missing-page.html">a broken link</a> · <a href="wide.html">wide page</a></p>
+<img id="big" src="big.bin" alt="payload" width="1" height="1">
+<script>console.error('seeded console error'); setTimeout(function(){ throw new Error('seeded page error'); }, 10);</script>
+</body></html>
