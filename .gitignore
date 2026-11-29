@@ -56,3 +56,6 @@ next-env.d.ts
 
 # dream-loop working files
 .dream-loop/
+
+# work maps are generated at deploy time (npm run graph:build)
+/public/graph/
