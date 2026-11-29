@@ -45,11 +45,12 @@ const INIT = () => {
 };
 
 async function probePage(page) {
-  return page.evaluate(({ phone }) => {
-    const vw = window.innerWidth;
+  return page.evaluate(({ phone, layoutWidth }) => {
+    // The configured device width, not innerWidth: a phone browser zooms out to fit wide content, so innerWidth grows with it.
+    const vw = layoutWidth;
     const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && +cs.opacity > 0.05; };
     const desc = (el) => (el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '') + ' "' + (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40) + '"');
-    const overflowPx = document.documentElement.scrollWidth - vw;
+    const overflowPx = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - vw;
     const wide = [];
     if (overflowPx > 1) {
       for (const el of document.body.querySelectorAll('*')) {
@@ -81,7 +82,7 @@ async function probePage(page) {
       links: [...document.querySelectorAll('a[href]')].map((a) => a.href),
       bytes, loadMs: nav ? Math.round(nav.loadEventEnd || nav.duration) : null,
     };
-  }, { phone: !!vp.isMobile && vp.width < 500 });
+  }, { phone: !!vp.isMobile && vp.width < 500, layoutWidth: vp.width });
 }
 
 async function clickSweep(page, url) {
@@ -125,6 +126,8 @@ while (queue.length && pages.length < maxPages) {
   page.on('pageerror', (e) => perr.push(String(e).slice(0, 300)));
   page.on('requestfailed', (r) => bad.push(`${r.failure()?.errorText} ${r.url().slice(0, 200)}`));
   page.on('response', (r) => { if (r.status() >= 400) bad.push(`${r.status()} ${r.url().slice(0, 200)}`); });
+  let netBytes = 0;
+  page.on('requestfinished', async (r) => { try { const s = await r.sizes(); netBytes += s.responseBodySize + s.responseHeadersSize; } catch { /* ignore */ } });
   const rec = { url, slug: slug(url) };
   try {
     const resp = await page.goto(url, { waitUntil: 'load', timeout: 60000 });
@@ -147,7 +150,9 @@ while (queue.length && pages.length < maxPages) {
     if (rec.overflowPx > 1) add({ severity: 'warn', check: 'horizontal-overflow', url, detail: `page is ${rec.overflowPx}px wider than the ${vp.width}px viewport; widest: ${rec.wide.join(' | ')}` });
     if (rec.smallCount) add({ severity: 'warn', check: 'small-touch-target', url, detail: `${rec.smallCount} controls under 24px: ${rec.small.slice(0, 5).join(' | ')}` });
     if (rec.imgsNoAlt) add({ severity: 'info', check: 'img-no-alt', url, detail: `${rec.imgsNoAlt} images without alt` });
-    const mb = rec.bytes / 1e6;
+    await page.waitForTimeout(300);
+    rec.netBytes = netBytes;
+    const mb = Math.max(rec.bytes, netBytes) / 1e6;
     if (mb > (site.page_weight_budget_mb || 5)) add({ severity: 'warn', check: 'page-weight', url, detail: `${mb.toFixed(1)} MB transferred (budget ${site.page_weight_budget_mb} MB)` });
     rec.clicks = await clickSweep(page, url);
     for (const l of rec.links || []) { const n = norm(l); if (inScope(n) && !seen.has(n)) queue.push(n); }

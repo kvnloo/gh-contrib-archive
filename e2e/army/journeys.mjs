@@ -26,7 +26,7 @@ export const journeys = {
         await page.goto(base, { waitUntil: 'load', timeout: 90000 });
         const head = await page.evaluate(() => { const h = document.querySelector('h1'); const box = h && h.closest('header,section,div'); return (box ? box.innerText : document.body.innerText).slice(0, 1500); });
         const nums = [...head.matchAll(/(\d{1,3}(?:,\d{3})+|\d{4,})/g)].map((m) => +m[1].replace(/,/g, ''));
-        const big = nums.filter((n) => n >= 1000 && n < 1e7);
+        const big = nums.filter((n) => n >= 1000 && n < 1e7 && !(n >= 1990 && n <= 2099)); // a year is not a count
         return { pass: big.length > 0, detail: big.length ? `headline numbers: ${big.slice(0, 4).join(', ')}` : `no count >= 1000 near the <h1>; saw: ${head.slice(0, 160).replace(/\s+/g, ' ')}` };
       },
     },
@@ -78,6 +78,7 @@ export const journeys = {
       async run({ page, base }) {
         await page.goto(new URL('worlds/', base).href, { waitUntil: 'load', timeout: 90000 });
         await page.waitForTimeout(2500);
+        await page.mouse.click(5, Math.round((await page.viewportSize()).height / 2)); // give the page keyboard focus
         const seen = [];
         for (const k of ['1', '2', '3', '4', '5']) {
           await page.keyboard.press(k);
@@ -151,12 +152,12 @@ export const journeys = {
       id: 'campaign-detail', spec: 'HM-4 campaigns',
       title: 'Selecting a campaign fills the Campaign detail panel',
       async run({ page, base }) {
-        await page.goto(new URL('#graph', base).href, { waitUntil: 'load', timeout: 90000 });
+        await page.goto(base, { waitUntil: 'load', timeout: 90000 });
         await page.waitForTimeout(2500);
-        const items = page.locator('#campaigns > *');
-        if (!(await items.count())) return { pass: false, detail: 'no campaign entries under "Highest-leverage campaigns" (campaigns.json empty?)' };
-        await items.first().scrollIntoViewIfNeeded();
-        await items.first().click({ timeout: 10000 });
+        const shown = await page.$$eval('#campaigns > *', (els) => els.filter((e) => e.getBoundingClientRect().height > 0).length);
+        const total = await page.$$eval('#campaigns > *', (els) => els.length);
+        if (!shown) return { pass: false, detail: `no visible campaign entries under "Highest-leverage campaigns" (${total} in the DOM)` };
+        await page.locator('#campaigns > *').first().click({ timeout: 10000 });
         await page.waitForTimeout(1000);
         const t = await text(page);
         return { pass: !/Select a campaign or a node\./.test(t), detail: /Select a campaign or a node\./.test(t) ? 'detail panel still shows the placeholder' : 'detail panel filled' };
