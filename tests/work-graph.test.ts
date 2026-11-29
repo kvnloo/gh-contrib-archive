@@ -21,14 +21,15 @@ test("extractRefs finds bare, cross-repo and URL refs and skips code", () => {
 
 test("laneLayout puts kinds in lane order, active first, and wraps long lanes without overlap", () => {
   const items = [
-    ...Array.from({ length: 9 }, (_, i) => ({ id: `t${i}`, kind: "tracking", state: i === 8 ? "OPEN" : "CLOSED", tracked: i })),
+    ...Array.from({ length: 9 }, (_, i) => ({ id: `t${i}`, kind: "tracking", state: i === 0 ? "OPEN" : "CLOSED", tracked: i })),
     { id: "p1", kind: "pattern", state: "OPEN", tracked: 3 },
   ];
   const l = laneLayout(items, { w: 100, h: 50 }, 4);
   assert.deepEqual(l.lanes.map((x) => x.id), ["pattern", "tracking"]);
   assert.ok(l.positions.p1.x < l.lanes[1].x, "pattern lane is left of tracking");
   const t = l.lanes[1];
-  assert.equal(l.positions.t8.y, Math.min(...Object.values(l.positions).map((p) => p.y)), "the open item is first in its lane");
+  assert.deepEqual(l.positions.t0, { x: t.x + 20, y: 72 }, "the open item is first in its lane even though it tracks the least");
+  assert.ok(l.positions.t8.y === 72 + (50 + 20) && l.positions.t8.x === t.x + 20, "then the most-tracked closed item");
   assert.equal(new Set(Object.values(l.positions).map((p) => `${p.x},${p.y}`)).size, items.length, "no two cards share a slot");
   for (const id of Object.keys(l.positions).filter((k) => k.startsWith("t"))) {
     const p = l.positions[id];
