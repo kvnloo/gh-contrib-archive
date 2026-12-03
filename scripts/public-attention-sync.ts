@@ -33,13 +33,26 @@ function nextLink(header, current) {
   }
   return url.href;
 }
+/** Header numbers plus a scrubbed 120-char message; enough to tell primary from secondary limits without logging bodies or tokens. */
+async function rateLimitFacts(r) {
+  const num = name => { const v = r.headers.get(name); return v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null; };
+  let message = '';
+  try { message = String((await r.json())?.message ?? ''); } catch { /* body is optional */ }
+  const reset = num('x-ratelimit-reset');
+  return { retryAfter: num('retry-after'), remaining: num('x-ratelimit-remaining'), resource: r.headers.get('x-ratelimit-resource')?.replace(/[^a-z_]/g, '').slice(0, 24) ?? null,
+    resetInSec: reset === null ? null : Math.max(0, reset - Math.floor(Date.now() / 1000)),
+    secondary: /secondary rate limit|abuse detection/i.test(message),
+    message: message.replace(/\b(?:gh[pousr]_|github_pat_)\w+/g, '[redacted]').replace(/\s+/g, ' ').slice(0, 120) };
+}
 class GithubReader {
-  constructor({ token = '', fetchImpl = globalThis.fetch, requestLimit = token ? 220 : 55, timeoutMs = 20_000, maxBodyBytes = 8 * 1024 * 1024, searchIntervalMs = token ? 2100 : 6100, clock = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  constructor({ token = '', fetchImpl = globalThis.fetch, requestLimit = token ? 220 : 55, timeoutMs = 20_000, maxBodyBytes = 8 * 1024 * 1024, searchIntervalMs = token ? 2100 : 6100, clock = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), secondaryWaitMs = 60_000, rateWaitBudgetMs = 300_000, maxRateWaitMs = 120_000 } = {}) {
     if (!Number.isSafeInteger(requestLimit) || requestLimit < 1 || requestLimit > 1000) throw new RangeError('requestLimit must be 1..1000');
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1 || !Number.isFinite(searchIntervalMs) || searchIntervalMs < 0) throw new RangeError('invalid reader bounds');
     this.searchIntervalMs = searchIntervalMs; this.clock = clock; this.sleep = sleep; this.lastSearchAt = null;
     this.token = token; this.fetchImpl = fetchImpl; this.requestLimit = requestLimit;
     this.timeoutMs = timeoutMs; this.maxBodyBytes = maxBodyBytes; this.requests = 0; this.stopped = null;
+    // GitHub's secondary limit answers 403 with no Retry-After; its docs say wait a minute. Waits are bounded per build.
+    this.secondaryWaitMs = secondaryWaitMs; this.rateWaitBudgetMs = rateWaitBudgetMs; this.maxRateWaitMs = maxRateWaitMs; this.rateWaitedMs = 0;
   }
   get remaining() { return this.requestLimit - this.requests; }
   async json(url, { query, variables } = {}) {
@@ -64,15 +77,20 @@ class GithubReader {
         // Never follow redirects; surface them as http_3xx (e.g. a renamed pin) rather than an opaque network_error.
         const r = await this.fetchImpl(target.href, { method: query ? 'POST' : 'GET', headers, redirect: 'manual', signal: controller.signal, ...(query ? { body: JSON.stringify({ query, variables }) } : {}) });
         if (!r.ok) {
-          const rateLimited = r.status === 429 || (r.status === 403 && (r.headers.get('x-ratelimit-remaining') === '0' || r.headers.has('retry-after')));
+          const limit = await rateLimitFacts(r);
+          const rateLimited = r.status === 429 || (r.status === 403 && (limit.remaining === 0 || limit.retryAfter !== null || limit.secondary));
           const code = rateLimited ? 'rate_limited' : `http_${r.status}`;
-          const retryAfter = r.headers.has('retry-after') ? Number(r.headers.get('retry-after')) : null;
+          if (r.status === 403 || r.status === 429) console.error(`github ${r.status} ${target.pathname}: ${JSON.stringify(limit)}`);
           const transient = [502, 503, 504].includes(r.status);
-          const shortRateWait = rateLimited && Number.isFinite(retryAfter) && retryAfter >= 0 && retryAfter <= 15;
-          if (attempt < 2 && this.remaining > 0 && (transient || shortRateWait)) {
-            // Retry-After is capped; never sleep for a token reset period inside a build.
+          // Retry-After wins; a primary limit waits for its reset; a secondary limit with no header waits a minute.
+          const waitMs = !rateLimited ? null
+            : limit.retryAfter !== null ? limit.retryAfter * 1000
+            : limit.remaining === 0 && limit.resetInSec !== null ? (limit.resetInSec + 1) * 1000
+            : this.secondaryWaitMs;
+          const affordableRateWait = waitMs !== null && waitMs <= this.maxRateWaitMs && this.rateWaitedMs + waitMs <= this.rateWaitBudgetMs;
+          if (attempt < 2 && this.remaining > 0 && (transient || affordableRateWait)) {
             clearTimeout(timer);
-            await this.sleep(shortRateWait ? Math.max(1000, retryAfter * 1000) : 1000 * (attempt + 1));
+            if (affordableRateWait) { const ms = Math.max(1000, waitMs); this.rateWaitedMs += ms; await this.sleep(ms); } else await this.sleep(1000 * (attempt + 1));
             continue;
           }
           if (r.status === 429 || r.status === 403 || r.status === 401) this.stopped = code;
@@ -534,6 +552,9 @@ async function main() {
     ...(process.env.PUBLIC_READ_REQUEST_LIMIT ? { requestLimit: Number(process.env.PUBLIC_READ_REQUEST_LIMIT) } : {}),
     ...(process.env.PUBLIC_ATTENTION_SEARCH_INTERVAL_MS !== undefined
       ? { searchIntervalMs: Number(process.env.PUBLIC_ATTENTION_SEARCH_INTERVAL_MS) }
+      : {}),
+    ...(process.env.PUBLIC_ATTENTION_SECONDARY_WAIT_MS !== undefined
+      ? { secondaryWaitMs: Number(process.env.PUBLIC_ATTENTION_SECONDARY_WAIT_MS) }
       : {}),
   });
   const existing = parse(cacheFile, {});

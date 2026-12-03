@@ -84,6 +84,64 @@ describe("public collector transport and GitHub identities", () => {
     }
   });
 
+  // Runs the collector against the mock with the first N search requests answered by `deny`.
+  const runWithSearchDenials = (denials: number, deny: string, scrub = "") => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "collector-403-"));
+    try {
+      const denyMock = mock.replace(
+        `if (firstSearch) {
+      firstSearch = false;
+      return Response.json({ message: "temporary gateway failure" }, { status: 502 });
+    }`,
+        `if (denied++ < ${denials}) return ${deny};`,
+      ).replace("let firstSearch = true;", "let denied = 0;");
+      assert.notEqual(denyMock, mock);
+      const mockFile = path.join(root, "mock.mjs");
+      const policyFile = path.join(root, "policy.json");
+      fs.writeFileSync(mockFile, denyMock);
+      fs.writeFileSync(policyFile, JSON.stringify({ schemaVersion: 1, recentDays: 60, pins: [] }));
+      const result = spawnSync(process.execPath, ["--experimental-strip-types", "--import", mockFile, collector], {
+        cwd: root, encoding: "utf8", timeout: 30_000,
+        env: { ...process.env, GITHUB_TOKEN: "fixture-test-token", GH_TOKEN: "", GH_ARCHIVE_TOKEN: "",
+          GITHUB_PUBLIC_LOGIN: "fixture-self", PUBLIC_ATTENTION_DEEP_LIMIT: "0",
+          PUBLIC_ATTENTION_SEARCH_INTERVAL_MS: "0", PUBLIC_ATTENTION_SECONDARY_WAIT_MS: "1",
+          PUBLIC_ATTENTION_POLICY: policyFile, PUBLIC_ATTENTION_CACHE: path.join(root, "cache.json") },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const seed = JSON.parse(fs.readFileSync(path.join(root, "data/attention-seed.json"), "utf8"));
+      const requests = JSON.parse(fs.readFileSync(path.join(root, "requests.json"), "utf8"));
+      return { seed, requests, stderr: result.stderr, stdout: result.stdout };
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const secondary = `Response.json({ message: "You have exceeded a secondary rate limit. Please wait a few minutes." }, { status: 403, headers: { "x-ratelimit-remaining": "4000", "x-ratelimit-resource": "search" } })`;
+
+  it("waits out a header-less secondary-rate-limit 403 on search and still publishes a complete inventory", () => {
+    const { seed, requests, stderr } = runWithSearchDenials(1, secondary);
+    assert.equal(seed.coverage.complete, true, "one secondary 403 must not latch the whole walk");
+    assert.equal(seed.coverage.authored.complete, true);
+    assert.equal(seed.coverage.recent.complete, true);
+    assert.equal(seed.items.length, 3);
+    assert.equal(requests.filter((name: string) => name === "/search/issues").length, 3, "denied search is retried once");
+    assert.match(stderr, /github 403 \/search\/issues: .*"resource":"search".*"secondary":true/, "the 403 reason is captured");
+    assert.equal(stderr.includes("fixture-test-token"), false);
+  });
+
+  it("keeps failing closed when the secondary limit never clears", () => {
+    const { seed } = runWithSearchDenials(99, secondary);
+    assert.equal(seed.coverage.complete, false, "the completeness gate must not be weakened");
+    assert.equal(seed.coverage.recent.complete, false);
+    assert.equal(seed.coverage.recent.reason, "rate_limited");
+  });
+
+  it("does not retry a plain 403 permission denial", () => {
+    const { seed, requests } = runWithSearchDenials(99, `Response.json({ message: "Resource not accessible by integration" }, { status: 403 })`);
+    assert.equal(seed.coverage.complete, false);
+    assert.equal(seed.coverage.recent.reason, "http_403");
+    assert.equal(requests.filter((name: string) => name === "/search/issues").length, 1);
+  });
+
   it("preserves authenticated GraphQL, retries 502, and accepts public bot/deleted-author rows", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "collector-transport-"));
     try {
