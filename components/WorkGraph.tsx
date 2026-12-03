@@ -11,11 +11,11 @@ type Child = { id: string; kind: "issue" | "pr"; title: string; state: string; u
   landed: { sha: string; url: string; title: string; at: string; how: string }[] };
 type WS = { id: string; type: "workstream"; kind: string; title: string; state: string; url: string; createdAt: string; closedAt: string | null;
   labels: string[];
-  stats: { tracked: number; open: number; closed: number; merged: number; prs: number; issues: number; ours: number; ourComments: number; private_dropped: number; landed: number };
+  stats: { tracked: number; open: number; closed: number; merged: number; prs: number; issues: number; ours: number; ourComments: number; landed: number };
   children: Child[] };
 type Graph = { repo: string; author: string; generatedAt: string; size: { w: number; h: number };
   kinds: { id: string; label: string; blurb: string }[];
-  totals: { workstreams: number; active: number; threads: number; privateDropped: number; landedCommits: number; landingsVerifiedOn: string | null; landedInWorkstreams: number };
+  totals: { workstreams: number; active: number; threads: number; landedCommits: number; landingsVerifiedOn: string | null; landedInWorkstreams: number };
   nodes: WS[]; edges: { id: string; source: string; target: string; kind: string; weight: number }[] };
 
 const KIND_COLOR: Record<string, string> = { pattern: "#f472b6", reliability: "#38bdf8", rfc: "#a78bfa", tracking: "#facc15", triage: "#34d399" };
@@ -153,6 +153,7 @@ export default function WorkGraph({ owner, repo }: { owner: string; repo: string
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-zinc-800 px-4 py-3">
         <div>
           <h1 className="text-base font-semibold sm:text-lg">Work map · <a className="text-sky-300 hover:underline" href={`https://github.com/${graph.repo}`}>{graph.repo}</a></h1>
+          <a className="inline-flex min-h-11 items-center text-sm text-sky-300 hover:underline" href="https://kvnloo.github.io/hermes-maintainer/network.html">Hermes network</a>
           <p className="text-xs text-zinc-400">
             {graph.totals.active} active of {graph.totals.workstreams} workstreams by @{graph.author} · {graph.totals.threads} issues and PRs tracked · {graph.totals.landedCommits} of our commits verified on main{graph.totals.landingsVerifiedOn ? ` (as of ${graph.totals.landingsVerifiedOn})` : ""} · updated {graph.generatedAt.slice(0, 10)}
           </p>
@@ -226,7 +227,6 @@ export default function WorkGraph({ owner, repo }: { owner: string; repo: string
                   ))}
                 </li>
               ))}
-              {selected.stats.private_dropped > 0 && <li className="text-[11px] text-zinc-500">{selected.stats.private_dropped} referenced items are not public and are left out.</li>}
             </ul>
           </aside>
         )}

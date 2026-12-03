@@ -1,69 +1,44 @@
-// Build the public work graph for one upstream repo: workstreams (our tracker / wave / RFC issues), the threads each
-// one tracks, PR -> issue closing links, and our involvement per thread from data/public.db.
-//
-//   GH_TOKEN=... npx tsx scripts/build-graph.ts NousResearch/hermes-agent [--author kvnloo]
-//
-// Writes public/graph/<owner>__<repo>.json. Public data only: every thread is fetched live and dropped unless its
-// repository is public. The swimlane layout (lib/work-graph.ts) is precomputed so the web page and the TV match.
+// Build a public work map from the archive DB and its verified thread snapshot. No network access.
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { classifyWorkstream, extractRefs, laneLayout, type Ref, WORKSTREAM_KINDS } from "../lib/work-graph.ts";
+import { classifyWorkstream, laneLayout, WORKSTREAM_KINDS } from "../lib/work-graph.ts";
 
 const [repoArg, ...rest] = process.argv.slice(2);
-if (!repoArg || !repoArg.includes("/")) throw new Error("usage: build-graph.ts OWNER/REPO [--author LOGIN]");
+if (!repoArg || !repoArg.includes("/")) throw new Error("usage: build-graph.mts OWNER/REPO [--author LOGIN]");
 const author = rest[rest.indexOf("--author") + 1] && rest.includes("--author") ? rest[rest.indexOf("--author") + 1] : "kvnloo";
 const [owner, name] = repoArg.split("/");
-const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-if (!token) throw new Error("GH_TOKEN or GITHUB_TOKEN is required");
 
 type Thread = {
   key: string; repo: string; number: number; kind: "issue" | "pr"; title: string; state: string; url: string;
-  author: string | null; createdAt: string; closedAt: string | null; labels: string[]; body?: string;
-  closes?: string[]; mergedBy?: string | null; isPrivate?: boolean;
+  author: string | null; createdAt: string; closedAt: string | null; labels: string[]; closes: string[];
 };
-
-async function gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch("https://api.github.com/graphql", {
-      method: "POST",
-      headers: { authorization: `bearer ${token}`, "content-type": "application/json", "user-agent": "gh-contrib-archive" },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (res.status >= 500 && attempt < 4) { await new Promise((r) => setTimeout(r, 2000 * (attempt + 1))); continue; }
-    const json = (await res.json()) as { data?: T; errors?: unknown };
-    if (!json.data) throw new Error(`GraphQL ${res.status}: ${JSON.stringify(json.errors).slice(0, 400)}`);
-    return json.data;
-  }
-}
-
-const FIELDS = `__typename
-  ... on Issue { number title state url createdAt closedAt author { login } labels(first: 12) { nodes { name } } repository { nameWithOwner isPrivate } }
-  ... on PullRequest { number title state url createdAt closedAt author { login } mergedBy { login }
-      labels(first: 12) { nodes { name } } repository { nameWithOwner isPrivate }
-      closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } } }`;
 
 type GNode = {
   __typename: string; number: number; title: string; state: string; url: string; createdAt: string; closedAt?: string | null;
-  author?: { login: string } | null; mergedBy?: { login: string } | null; body?: string;
-  labels?: { nodes: { name: string }[] }; repository?: { nameWithOwner: string; isPrivate: boolean };
-  closingIssuesReferences?: { nodes: { number: number; repository: { nameWithOwner: string } }[] };
+  author?: { login: string } | null; refs?: string[]; closes?: string[];
+  labels?: { nodes: { name: string }[] }; repository?: { nameWithOwner: string; visibility: string };
 };
 type Row = { repo: string; number: number; type: string; n: number };
 
-function toThread(n: GNode | null | undefined, withBody = false): Thread | null {
-  if (!n || !n.repository || n.repository.isPrivate) return null;
+const threadKey = (repo: string, number: number) => `${repo.toLowerCase()}#${number}`;
+
+function toThread(n: GNode | null | undefined): Thread | null {
+  if (!n || n.repository?.visibility !== "PUBLIC") return null;
   const repo = n.repository.nameWithOwner;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(n.number) || n.number < 1) return null;
+  if (n.__typename !== "Issue" && n.__typename !== "PullRequest") return null;
+  const url = `https://github.com/${repo}/${n.__typename === "Issue" ? "issues" : "pull"}/${n.number}`;
+  if (n.url.toLowerCase() !== url.toLowerCase()) return null;
   return {
     key: `${repo}#${n.number}`, repo, number: n.number, kind: n.__typename === "PullRequest" ? "pr" : "issue",
     title: n.title, state: n.state, url: n.url, author: n.author?.login ?? null, createdAt: n.createdAt,
     closedAt: n.closedAt ?? null, labels: (n.labels?.nodes ?? []).map((l) => l.name),
-    mergedBy: n.mergedBy?.login ?? null, body: withBody ? n.body ?? "" : undefined,
-    closes: (n.closingIssuesReferences?.nodes ?? []).map((c) => `${c.repository.nameWithOwner}#${c.number}`),
+    closes: n.closes ?? [],
   };
 }
 
-// 1. Candidate workstreams: every issue we authored in the repo (public.db lists them; bodies come live).
+// A seed must be present both in the public archive and in the verified cache snapshot.
 const db = new DatabaseSync(path.join(process.cwd(), "data/public.db"), { readOnly: true });
 const authored = (db.prepare(
   "SELECT DISTINCT number FROM contributions WHERE repo = ? AND type = 'issue' AND visibility = 'public' AND number IS NOT NULL",
@@ -72,7 +47,7 @@ const involvement = new Map<string, { comments: number; reviews: number; authore
 for (const r of db.prepare(
   "SELECT repo, number, type, count(*) AS n FROM contributions WHERE visibility = 'public' AND number IS NOT NULL GROUP BY repo, number, type",
 ).all() as Row[]) {
-  const k = `${r.repo}#${r.number}`;
+  const k = threadKey(r.repo, r.number);
   const v = involvement.get(k) ?? { comments: 0, reviews: 0, authored: false };
   if (r.type === "comment" || r.type === "review_comment") v.comments += r.n;
   if (r.type === "review") v.reviews += r.n;
@@ -80,38 +55,46 @@ for (const r of db.prepare(
   involvement.set(k, v);
 }
 
-async function fetchThreads(refs: Ref[], withBody = false): Promise<Map<string, Thread>> {
-  const out = new Map<string, Thread>();
-  const uniq = [...new Map(refs.map((r) => [`${r.repo}#${r.number}`, r])).values()];
-  for (let i = 0; i < uniq.length; i += 40) {
-    const chunk = uniq.slice(i, i + 40);
-    const q = "query {" + chunk.map((r, j) => {
-      const [o, n] = r.repo.split("/");
-      return `t${j}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { issueOrPullRequest(number: ${r.number}) { ${FIELDS}${withBody ? " ... on Issue { body } ... on PullRequest { body }" : ""} } }`;
-    }).join("\n") + "}";
-    // A failed batch fails the build: a map that silently dropped 40 threads would look complete and be wrong.
-    const data = await gql<Record<string, { issueOrPullRequest: GNode | null } | null>>(q);
-    chunk.forEach((_, j) => { const t = toThread(data[`t${j}`]?.issueOrPullRequest, withBody); if (t) out.set(t.key, t); });
-    process.stderr.write(`\rthreads ${Math.min(i + 40, uniq.length)}/${uniq.length}`);
+const cacheFile = path.join(process.cwd(), "data/work-map-cache", `${owner.toLowerCase()}__${name.toLowerCase()}.json`);
+const snapshot: { version: number; archiveSeeds: string[]; threads: Record<string, GNode> } = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+if (snapshot.version !== 1) throw new Error("unsupported work-map cache version");
+const publicThreads = new Map<string, Thread>();
+for (const [key, raw] of Object.entries(snapshot.threads)) {
+  const thread = toThread(raw);
+  if (thread && key === threadKey(thread.repo, thread.number)) publicThreads.set(key, thread);
+}
+const seeds = new Set(snapshot.archiveSeeds);
+const tracked = authored.flatMap((number) => {
+  const key = threadKey(repoArg, number);
+  const thread = publicThreads.get(key);
+  if (!thread || !seeds.has(key) || thread.kind !== "issue" || thread.author !== author) return [];
+  return [{ thread, refs: (snapshot.threads[key].refs ?? []).filter((ref) => ref !== key) }];
+});
+const threads = new Map<string, Thread>();
+const workstreams = tracked.flatMap(({ thread, refs }) => {
+  const publicRefs = [...new Set(refs.flatMap((r) => {
+    const child = publicThreads.get(r);
+    if (!child) return [];
+    return [child.key];
+  }))];
+  const ws = classifyWorkstream(thread.title, publicRefs.length);
+  if (!ws) return [];
+  for (const key of publicRefs) {
+    const child = publicThreads.get(key.toLowerCase());
+    if (child) threads.set(key, child);
   }
-  process.stderr.write("\n");
-  return out;
-}
-
-const candidates = await fetchThreads(authored.map((number) => ({ repo: repoArg, number })), true);
-const workstreams: (Thread & { ws: ReturnType<typeof classifyWorkstream>; refs: string[] })[] = [];
-for (const t of candidates.values()) {
-  if (t.author !== author) continue;
-  const refs = extractRefs(t.body ?? "", repoArg).map((r) => `${r.repo}#${r.number}`).filter((k) => k !== t.key);
-  const ws = classifyWorkstream(t.title, refs.length);
-  if (ws) workstreams.push({ ...t, ws, refs: [...new Set(refs)] });
-}
-
-if (!workstreams.length) throw new Error(`no workstreams found for ${author} in ${repoArg} (${authored.length} authored issues in data/public.db); refusing to publish an empty map`);
-
-// 2. Every thread a workstream tracks, plus the issues those PRs close.
-const childRefs = workstreams.flatMap((w) => w.refs).map((k) => ({ repo: k.split("#")[0], number: +k.split("#")[1] }));
-const threads = await fetchThreads(childRefs);
+  const targets = publicRefs.flatMap((key) => publicThreads.get(key.toLowerCase())?.closes ?? []);
+  const refsWithClosingTargets = new Set(publicRefs);
+  for (const target of targets) {
+    const closed = publicThreads.get(target);
+    if (closed && closed.key !== thread.key) {
+      threads.set(closed.key, closed);
+      refsWithClosingTargets.add(closed.key);
+    }
+  }
+  return [{ ...thread, ws, refs: [...refsWithClosingTargets], explicitRefs: publicRefs }];
+});
+if (!workstreams.length) throw new Error(`no workstreams found for ${author} in ${repoArg}; refusing to publish an empty map`);
 for (const w of workstreams) threads.set(w.key, w);
 
 // Verified upstream landings (data/upstream-landings.json): our commits that reached main, keyed by the PRs they came from.
@@ -131,29 +114,31 @@ const wsKeys = new Set(workstreams.map((w) => w.key));
 const nodes = workstreams.map((w) => {
   const kids = w.refs.map((k) => threads.get(k)).filter(Boolean) as Thread[];
   const count = (f: (t: Thread) => boolean) => kids.filter(f).length;
-  const inv = involvement.get(w.key);
+  const inv = involvement.get(w.key.toLowerCase());
   return {
-    id: w.key, type: "workstream", kind: w.ws!.kind, title: w.title, state: w.state, url: w.url, createdAt: w.createdAt,
+    id: w.key, type: "workstream", kind: w.ws.kind, title: w.title, state: w.state, url: w.url, createdAt: w.createdAt,
     closedAt: w.closedAt, labels: w.labels,
     stats: {
       tracked: kids.length, open: count((t) => t.state === "OPEN"), closed: count((t) => t.state === "CLOSED"),
       merged: count((t) => t.state === "MERGED"), prs: count((t) => t.kind === "pr"), issues: count((t) => t.kind === "issue"),
-      ours: count((t) => t.author === author), ourComments: kids.reduce((a, t) => a + (involvement.get(t.key)?.comments ?? 0), 0) + (inv?.comments ?? 0),
-      private_dropped: w.refs.length - kids.length,
+      ours: count((t) => t.author === author), ourComments: kids.reduce((a, t) => a + (involvement.get(t.key.toLowerCase())?.comments ?? 0), 0) + (inv?.comments ?? 0),
       landed: new Set(kids.flatMap((t) => landedOf(t.key).map((l) => l.sha))).size,
     },
     children: kids.map((t) => ({
       id: t.key, kind: t.kind, title: t.title, state: t.state, url: t.url, author: t.author, labels: t.labels.slice(0, 6),
-      ours: t.author === author, comments: involvement.get(t.key)?.comments ?? 0, reviews: involvement.get(t.key)?.reviews ?? 0,
-      closes: (t.closes ?? []).filter((c) => threads.has(c)), workstream: wsKeys.has(t.key), landed: landedOf(t.key),
+      ours: t.author === author, comments: involvement.get(t.key.toLowerCase())?.comments ?? 0, reviews: involvement.get(t.key.toLowerCase())?.reviews ?? 0,
+      closes: (t.closes ?? []).flatMap((c) => {
+        const target = publicThreads.get(c);
+        return target && threads.has(target.key) ? [target.key] : [];
+      }), workstream: wsKeys.has(t.key), landed: landedOf(t.key),
     })),
   };
 });
 const edges: { id: string; source: string; target: string; kind: string; weight: number }[] = [];
-for (const w of workstreams) for (const r of w.refs) if (wsKeys.has(r)) edges.push({ id: `${w.key}->${r}`, source: w.key, target: r, kind: "tracks", weight: 1 });
+for (const w of workstreams) for (const r of w.explicitRefs) if (wsKeys.has(r)) edges.push({ id: `${w.key}->${r}`, source: w.key, target: r, kind: "tracks", weight: 1 });
 for (let i = 0; i < workstreams.length; i++) for (let j = i + 1; j < workstreams.length; j++) {
-  const a = new Set(workstreams[i].refs);
-  const shared = workstreams[j].refs.filter((k) => a.has(k) && !wsKeys.has(k)).length;
+  const a = new Set(workstreams[i].explicitRefs);
+  const shared = workstreams[j].explicitRefs.filter((k) => a.has(k) && !wsKeys.has(k)).length;
   if (shared) edges.push({ id: `${workstreams[i].key}~${workstreams[j].key}`, source: workstreams[i].key, target: workstreams[j].key, kind: "shares", weight: shared });
 }
 
@@ -168,8 +153,7 @@ const graph = {
   kinds: WORKSTREAM_KINDS,
   totals: {
     workstreams: nodes.length, active: nodes.filter((n) => n.state === "OPEN").length,
-    threads: new Set(nodes.flatMap((n) => n.children.map((c) => c.id))).size,
-    privateDropped: nodes.reduce((a, n) => a + n.stats.private_dropped, 0),
+    threads: new Set(nodes.flatMap((n) => [n.id, ...n.children.map((c) => c.id)])).size,
     landedCommits: landingRows.length, landingsVerifiedOn: landingsDoc?.verifiedOn ?? null,
     landedInWorkstreams: new Set(nodes.flatMap((n) => n.children.flatMap((c) => c.landed.map((l) => l.sha)))).size,
   },

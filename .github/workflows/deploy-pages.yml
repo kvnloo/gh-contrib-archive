@@ -70,9 +70,6 @@ jobs:
           key: covered-attention-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build public work maps
-        # Public repos only. Reads main's public.db (bound above) for our involvement counts.
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: npm run graph:build -- NousResearch/hermes-agent
 
       - id: unit
