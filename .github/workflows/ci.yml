@@ -26,12 +26,21 @@ jobs:
       - run: npm ci
       - id: unit
         run: npm test
+      - name: Bind public archive snapshot for work map
+        run: |
+          git fetch https://github.com/kvnloo/gh-contrib-archive.git main --depth=1
+          git show FETCH_HEAD:data/public.db > data/public.db
+      - name: Build public work maps
+        run: npm run graph:build -- NousResearch/hermes-agent
+
       - id: build
         run: npm run build
       - id: dogfood
         run: npm run dogfood:api
       - name: Verify static export contract
         run: |
+          test -s out/graph/NousResearch__hermes-agent.json
+          test -f out/work/NousResearch/hermes-agent/index.html
           test -f out/index.html
           test -f out/worlds/index.html
           test -f out/world-graph.json
