@@ -1,0 +1,33 @@
+{
+  "_what": "Every public site the army sweeps. Spec ids point at e2e/army/SPECS.md (built by specfind from Kevin's verbatim asks).",
+  "viewports": {
+    "phone": {"width": 390, "height": 844, "isMobile": true, "hasTouch": true, "deviceScaleFactor": 3,
+              "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"},
+    "tablet": {"width": 768, "height": 1024, "isMobile": true, "hasTouch": true, "deviceScaleFactor": 2},
+    "desktop": {"width": 1440, "height": 900, "isMobile": false, "hasTouch": false, "deviceScaleFactor": 1}
+  },
+  "sites": {
+    "gh-contrib-archive": {
+      "base": "https://kvnloo.github.io/gh-contrib-archive/",
+      "scope": "https://kvnloo.github.io/gh-contrib-archive/",
+      "seeds": ["", "worlds/", "worlds/constellation/", "worlds/metro/", "worlds/mycelium/", "worlds/night/", "worlds/phase/", "sanity/"],
+      "max_pages": 40,
+      "page_weight_budget_mb": 5
+    },
+    "hermes-maintainer": {
+      "base": "https://kvnloo.github.io/hermes-maintainer/",
+      "scope": "https://kvnloo.github.io/hermes-maintainer/",
+      "seeds": ["", "#graph", "#board", "llms.txt", "README.md"],
+      "max_pages": 60,
+      "page_weight_budget_mb": 5
+    },
+    "canary": {
+      "_what": "Seeded-defect fixture served inside each lane. A lane's results count only if it finds every seeded defect (canary/expected.json).",
+      "base": "http://127.0.0.1:8799/",
+      "scope": "http://127.0.0.1:8799/",
+      "seeds": ["index.html"],
+      "max_pages": 5,
+      "page_weight_budget_mb": 1
+    }
+  }
+}
