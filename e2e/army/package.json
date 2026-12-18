@@ -1,0 +1,10 @@
+{
+  "name": "e2e-tester-army",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic tester army for the public sites (gh-contrib-archive, hermes-maintainer), phone/tablet/desktop, run on Boat.",
+  "dependencies": {
+    "playwright": "1.65.1",
+    "pngjs": "7.0.0"
+  }
+}
