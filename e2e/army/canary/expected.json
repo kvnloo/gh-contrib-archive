@@ -1,0 +1,6 @@
+{
+  "_what": "Every check the canary page seeds. recall = found / expected; anything below 1.0 voids the lane.",
+  "expected": ["no-viewport-meta", "horizontal-overflow", "no-op-control", "console-error", "page-error", "http-status", "small-touch-target", "page-weight"],
+  "not_on": {"desktop": ["horizontal-overflow", "small-touch-target"], "tablet": ["small-touch-target"]},
+  "must_not": [{"check": "no-op-control", "detail_contains": "Open live"}]
+}
